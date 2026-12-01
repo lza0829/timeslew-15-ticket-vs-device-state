@@ -109,7 +109,29 @@ def init_schema(conn: sqlite3.Connection) -> None:
           default_mode TEXT NOT NULL DEFAULT '缓变',
           step_threshold_ms INTEGER NOT NULL DEFAULT 5000,
           slew_rate_ppm INTEGER NOT NULL DEFAULT 200,
-          stamp_follow TEXT NOT NULL DEFAULT '跟新钟'
+          stamp_follow TEXT NOT NULL DEFAULT '跟新钟',
+          reopen_policy TEXT NOT NULL DEFAULT '单行在途'
         );
         """
     )
+    _migrate(conn)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """幂等迁移：老库补列、补「每设备至多一张在途单」部分唯一索引。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(clock_rules)").fetchall()}
+    if "reopen_policy" not in cols:
+        conn.execute(
+            "ALTER TABLE clock_rules ADD COLUMN reopen_policy TEXT NOT NULL DEFAULT '单行在途'"
+        )
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_ticket_open_per_device "
+            "ON sync_tickets(device_id) WHERE status='在途'"
+        )
+    except sqlite3.IntegrityError:
+        # 老库若已存在重复在途脏数据，唯一索引建不起来：保启动，开单计数检查仍兜底
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_ticket_open_per_device "
+            "ON sync_tickets(device_id) WHERE status='在途'"
+        )

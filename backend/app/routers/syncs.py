@@ -1,10 +1,14 @@
 from __future__ import annotations
+import sqlite3
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from app.db import db
 from app.services.common import now_iso, row_to_dict
 
 router = APIRouter(tags=["校时单"])
+
+POLICY_TICKET = "单行在途"      # 再开只认校时单 status：有在途单即挡
+POLICY_PHYSICAL = "听物理到站"  # 再开听物理到站：local==target 即放行（自动收口旧单）
 
 
 class OpenSync(BaseModel):
@@ -30,30 +34,56 @@ def open_ticket(body: OpenSync):
             raise HTTPException(404, "设备或源钟不存在")
         if not source["reachable"]:
             raise HTTPException(409, "源钟不可达")
-        open_n = conn.execute(
-            "SELECT COUNT(*) AS c FROM sync_tickets WHERE device_id=? AND status='在途'",
+        rules = conn.execute("SELECT * FROM clock_rules WHERE id=1").fetchone()
+        policy = rules["reopen_policy"] if rules else POLICY_TICKET
+        open_row = conn.execute(
+            "SELECT * FROM sync_tickets WHERE device_id=? AND status='在途' ORDER BY id DESC LIMIT 1",
             (body.device_id,),
-        ).fetchone()["c"]
-        if open_n:
-            raise HTTPException(409, "该设备已有在途校时单")
+        ).fetchone()
+        arrived = False
+        if open_row:
+            arrived = device["local_ms"] == open_row["target_ms"]
+            if not arrived or policy == POLICY_TICKET:
+                # 单行在途口径：单未收口一律挡；物理口径但还没到站同样挡
+                raise HTTPException(409, "该设备已有在途校时单（校时单仍在途，禁止再开）")
+            # 听物理到站且物理已到站：同一事务先把旧单自动收口，再开新单，口径只有一个
+            old_id = open_row["id"]
+            conn.execute(
+                "UPDATE sync_tickets SET status=?, closed_at=?, detail=? WHERE id=?",
+                (
+                    "已收口",
+                    now_iso(),
+                    (open_row["detail"] or "") + " | 物理到站自动收口（再开口径=听物理到站）",
+                    old_id,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO align_bucket(kind, ref_id, projection, at) VALUES (?,?,?,?)",
+                ("校时单", old_id, "物理到站自动收口/再开放行", now_iso()),
+            )
         # 目标钟：本地钟按源钟偏移拉齐（源钟 offset 表示「本地相对源」的改正量）
         target = device["local_ms"] + source["offset_ms"]
-        cur = conn.execute(
-            """
-            INSERT INTO sync_tickets(device_id, source_id, mode, status, target_ms, locked_offset_ms, opened_at, detail)
-            VALUES (?,?,?,?,?,?,?,?)
-            """,
-            (
-                body.device_id,
-                body.source_id,
-                body.mode,
-                "在途",
-                target,
-                source["offset_ms"],
-                now_iso(),
-                f"开单模式={body.mode}",
-            ),
-        )
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO sync_tickets(device_id, source_id, mode, status, target_ms, locked_offset_ms, opened_at, detail)
+                VALUES (?,?,?,?,?,?,?,?)
+                """,
+                (
+                    body.device_id,
+                    body.source_id,
+                    body.mode,
+                    "在途",
+                    target,
+                    source["offset_ms"],
+                    now_iso(),
+                    f"开单模式={body.mode}/放行口径={policy}"
+                    + ("/物理到站自动收口旧单" if arrived else ""),
+                ),
+            )
+        except sqlite3.IntegrityError:
+            # 双人同时收口/再开：部分唯一索引兜底，绝不允许两张在途单双花
+            raise HTTPException(409, "该设备已有在途校时单（并发收口/再开冲突，本次再开拒绝）")
         tid = cur.lastrowid
         conn.execute("UPDATE devices SET sync_state=? WHERE id=?", ("校时中", body.device_id))
         conn.execute(

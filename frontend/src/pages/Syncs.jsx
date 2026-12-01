@@ -23,17 +23,22 @@ export default function Syncs() {
         </div>
       </div>
       <table style={{ marginTop: "1rem" }}>
-        <thead><tr><th>ID</th><th>设备</th><th>模式</th><th>状态</th><th>目标ms</th><th>动作</th></tr></thead>
+        <thead><tr><th>ID</th><th>设备</th><th>模式</th><th>状态</th><th>目标ms</th><th>到站</th><th>动作</th></tr></thead>
         <tbody>
-          {rows.map((t) => (
-            <tr key={t.id}>
+          {rows.map((t) => {
+            const dev = devices.find((d) => d.id === t.device_id);
+            const arrived = t.status === "在途" && dev && dev.local_ms === t.target_ms;
+            return (
+            <tr key={t.id} className={arrived ? "row-danger" : ""}>
               <td>{t.id}</td><td>{t.device_id}</td><td>{t.mode}</td><td>{t.status}</td><td>{t.target_ms}</td>
+              <td>{arrived ? <span className="badge warn">local==target 待收口</span> : <span className="badge">未到站</span>}</td>
               <td className="row">
                 <button disabled={t.status !== "在途"} onClick={() => api(`/校时单/${t.id}/收口`, { method: "POST" }).then(load).catch((e) => setErr(String(e.message || e)))}>收口</button>
                 <button className="warn" disabled={t.status !== "在途"} onClick={() => api(`/校时单/${t.id}/失败回滚`, { method: "POST" }).then(load).catch((e) => setErr(String(e.message || e)))}>回滚</button>
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
       {err && <div className="err">{err}</div>}

@@ -157,6 +157,8 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 .badge.ok { color: var(--ok); border-color: #9bb5a6; background: #eef5f0; }
 .badge.busy { color: var(--busy); border-color: #d4b27a; background: #f8efd9; }
 .badge.warn { color: var(--warn); border-color: #d9a39a; background: #f8ebe8; }
+tr.row-danger { background: rgba(163, 58, 44, 0.06); }
+tr.row-danger td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .metric {
   font-family: "JetBrains Mono", monospace;
   font-size: 1.15rem;

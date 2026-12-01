@@ -7,16 +7,32 @@ function stateBadge(state) {
   return "badge";
 }
 
+// 放行结论色块：与 /到站审计 的数据层结论同源，色块只如实渲染，不自行判定
+function decisionBadge(decision) {
+  if (decision === "放行") return "badge ok";
+  if (decision === "挡住") return "badge warn";
+  return "badge";
+}
+
 export default function Align() {
   const [data, setData] = useState(null);
+  const [audit, setAudit] = useState(null);
   const [err, setErr] = useState("");
   const load = () =>
-    api("/对读")
-      .then(setData)
+    Promise.all([api("/对读"), api("/到站审计")])
+      .then(([view, auditView]) => {
+        setData(view);
+        setAudit(auditView);
+      })
       .catch((e) => setErr(String(e.message || e)));
   useEffect(() => {
     load();
   }, []);
+
+  const closeTicket = (id) =>
+    api(`/校时单/${id}/收口`, { method: "POST" }).then(load).catch((e) => setErr(String(e.message || e)));
+  const rollbackTicket = (id) =>
+    api(`/校时单/${id}/失败回滚`, { method: "POST" }).then(load).catch((e) => setErr(String(e.message || e)));
 
   const stats = useMemo(() => {
     if (!data) return { devices: 0, syncing: 0, openTickets: 0, pendingDrift: 0 };
@@ -69,6 +85,88 @@ export default function Align() {
           <div className="metric-label">待核漂移</div>
           <div className="metric">{stats.pendingDrift}</div>
         </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: "0.95rem" }}>
+        <h2>
+          到站未收口审计
+          <span className="badge" style={{ marginLeft: "0.6rem" }}>
+            生效口径：{audit?.active_policy || "—"}
+          </span>
+        </h2>
+        <p className="muted" style={{ marginTop: 0, fontSize: "0.82rem" }}>
+          同一夹具下两口径放行结论同屏对拍；灯色只如实渲染数据层结论，不替代判定。
+        </p>
+        {!audit || audit.rows.length === 0 ? (
+          <div className="empty">暂无审计行</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>设备</th>
+                <th>local / target</th>
+                <th>缺口</th>
+                <th>单状态 / 灯</th>
+                <th>听物理到站</th>
+                <th>单行在途</th>
+                <th>当前放行</th>
+                <th>处置</th>
+              </tr>
+            </thead>
+            <tbody>
+              {audit.rows.map((r) => (
+                <tr key={r.device_id} className={r.arrived_open_gap ? "row-danger" : ""}>
+                  <td>
+                    <div>{r.device_name}</div>
+                    {r.arrived_open_gap && (
+                      <div className="badge warn" style={{ marginTop: "0.25rem" }}>
+                        到站未收口
+                      </div>
+                    )}
+                  </td>
+                  <td className="mono">
+                    {r.local_ms} / {r.target_ms ?? "—"}
+                  </td>
+                  <td className="mono">{r.gap_ms ?? "—"} ms</td>
+                  <td>
+                    <div className="mono" style={{ fontSize: "0.75rem" }}>
+                      {r.ticket_status || "无在途单"}
+                    </div>
+                    <span className={stateBadge(r.sync_state)} style={{ marginTop: "0.25rem" }}>
+                      {r.sync_state}
+                      {r.light_consistent ? "" : "（灯单不一致）"}
+                    </span>
+                  </td>
+                  <td>
+                    <span className={decisionBadge(r.decision["听物理到站"])}>
+                      {r.decision["听物理到站"]}
+                    </span>
+                  </td>
+                  <td>
+                    <span className={decisionBadge(r.decision["单行在途"])}>
+                      {r.decision["单行在途"]}
+                    </span>
+                  </td>
+                  <td>
+                    <span className={decisionBadge(r.active_decision)}>{r.active_decision}</span>
+                  </td>
+                  <td className="row">
+                    {r.open_ticket_id ? (
+                      <>
+                        <button onClick={() => closeTicket(r.open_ticket_id)}>收口</button>
+                        <button className="warn" onClick={() => rollbackTicket(r.open_ticket_id)}>
+                          回滚
+                        </button>
+                      </>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
       <div className="grid">
